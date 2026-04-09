@@ -33,7 +33,7 @@ Layout: A two-column grid using st.columns(2). Both columns should be wrapped in
 4.2. Screen 2: Configuration "Dialog" (Setup View)
 Layout: This view should be wrapped in an st.form to ensure slider adjustments don't trigger constant app reruns. The layout within the form is a two-column split.
 * Left Column (Controls):
-   * Detection: A segmented control or horizontal radio button (st.radio) with options: "Yolo." and "RF-DETR".
+   * Detection: A segmented control or horizontal radio button (st.radio) with options: "Yolo" and "RF-DETR".
    * MDE (Monocular Depth Estimation): A segmented control or horizontal radio button with options: "DA2", "DA3", and "ZOE".
    * Confidence: A slider (st.slider) ranging from 0 to 100%.
    * Submit: A form submit button (st.form_submit_button). Clicking this must change the session state to transition the app to the Results Screen.

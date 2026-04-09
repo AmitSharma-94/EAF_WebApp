@@ -5,8 +5,7 @@ Author: AI IDE
 
 import random
 import streamlit as st
-from PIL import Image, ImageDraw, ImageFont
-import io
+from inference_runner import run_inference, cuda_available
 
 # ────────────────────────────────────────────────────────────────────────────
 # Page config
@@ -285,12 +284,13 @@ DEFAULTS = {
     "current_screen": "upload_screen",
     "uploaded_file": None,
     "source_type": None,       # "image_file" | "video_file" | "camera"
-    "detection_model": "Yolo.",
+    "detection_model": "Yolo",
     "depth_model": "DA3",
     "device": "GPU",
     "confidence": 75,
     "video_range": (10, 25),
     "inference_time": None,
+    "inference_results": None,
 }
 for k, v in DEFAULTS.items():
     if k not in st.session_state:
@@ -311,11 +311,6 @@ def start_over():
     for key in list(st.session_state.keys()):
         del st.session_state[key]
 
-def fake_inference_time():
-    """Return a plausible placeholder inference time (ms)."""
-    base = {"GPU": (28, 85), "CPU": (120, 380)}
-    lo, hi = base.get(st.session_state.device, (50, 200))
-    return round(random.uniform(lo, hi), 1)
 
 # ────────────────────────────────────────────────────────────────────────────
 # Branded header
@@ -469,14 +464,17 @@ elif current_screen == "config_screen":
         with col_controls:
             st.markdown('<div class="card"><h3>🎛️ Model Controls</h3>', unsafe_allow_html=True)
 
-            # Detection model
+            # Detection model (RF-DETR not yet available)
             st.markdown('<p class="ctrl-label">Detection Model</p>', unsafe_allow_html=True)
-            detection = st.radio(
-                "Detection Model",
-                options=["Yolo.", "RF-DETR"],
-                index=["Yolo.", "RF-DETR"].index(st.session_state.detection_model),
-                horizontal=True,
-                label_visibility="collapsed",
+            detection = "Yolo"
+            st.markdown(
+                "<div style='display:flex;align-items:center;gap:0.6rem;margin-bottom:0.4rem;'>"
+                "<span style='background:rgba(249,115,22,0.15);border:1px solid rgba(249,115,22,0.4);"
+                "border-radius:999px;padding:0.25rem 0.9rem;color:#fb923c;font-weight:600;"
+                "font-size:0.82rem;'>Yolo</span>"
+                "<span style='color:#475569;font-size:0.75rem;'>RF-DETR coming soon</span>"
+                "</div>",
+                unsafe_allow_html=True,
             )
 
             # Depth model
@@ -499,7 +497,14 @@ elif current_screen == "config_screen":
                 label_visibility="collapsed",
             )
             if device == "GPU":
-                st.caption("⚡ CUDA acceleration enabled")
+                if cuda_available():
+                    st.caption("⚡ CUDA acceleration enabled")
+                else:
+                    st.error(
+                        "No CUDA-capable GPU detected. "
+                        "Inference will automatically fall back to CPU.",
+                        icon="⚠️",
+                    )
             else:
                 st.caption("🖥️ Running on CPU — inference may be slower")
 
@@ -568,23 +573,79 @@ elif current_screen == "config_screen":
 
             st.markdown("</div>", unsafe_allow_html=True)
 
-        # ── On submit ─────────────────────────────────────────────────────────
-        if submitted:
-            st.session_state.detection_model = detection
-            st.session_state.depth_model     = depth
-            st.session_state.device          = device
-            st.session_state.confidence      = confidence
-            st.session_state.video_range     = video_range
-            st.session_state.inference_time  = fake_inference_time()
-            st.session_state.current_screen  = "results_screen"
-            st.rerun()
-
-    # Back button (outside form so it doesn't accidentally submit)
+    # Back button (outside form)
     st.markdown('<div class="btn-secondary">', unsafe_allow_html=True)
     if st.button("← Back to Upload", key="btn_back_to_upload"):
         nav_to("upload_screen")
         st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
+
+    # ── On submit — guardrails then real inference ────────────────────────────
+    if submitted:
+        # ── Pre-flight checks ──────────────────────────────────────────────────
+        _ok = True
+
+        if st.session_state.uploaded_file is None:
+            st.error("No file uploaded. Go back to Step 1 and upload an image.", icon="🚫")
+            _ok = False
+
+        if _ok and st.session_state.source_type == "video_file":
+            st.error(
+                "Video inference is not yet supported. Please upload a still image (JPG / PNG).",
+                icon="🚫",
+            )
+            _ok = False
+
+        if _ok and confidence < 5:
+            st.warning(
+                "Confidence threshold is very low (< 5%). "
+                "Many false positives may appear in detection results.",
+                icon="⚠️",
+            )
+
+        if _ok:
+            st.session_state.detection_model = detection
+            st.session_state.depth_model     = depth
+            st.session_state.device          = device
+            st.session_state.confidence      = confidence
+            st.session_state.video_range     = video_range
+
+            st.markdown("<hr class='div-line'>", unsafe_allow_html=True)
+            st.markdown(
+                "<div style='text-align:center;margin-bottom:0.5rem;font-size:0.9rem;"
+                "color:#94a3b8;'>Running inference pipeline…</div>",
+                unsafe_allow_html=True,
+            )
+            status_text  = st.empty()
+            progress_bar = st.progress(0.0)
+
+            def _cb(frac: float, msg: str):
+                status_text.markdown(
+                    f"<div style='text-align:center;color:#fb923c;font-weight:600;"
+                    f"font-size:0.88rem;'>⏳ {msg}</div>",
+                    unsafe_allow_html=True,
+                )
+                progress_bar.progress(frac)
+
+            file_obj = st.session_state.uploaded_file
+            file_obj.seek(0)
+            image_bytes = file_obj.read()
+
+            try:
+                results = run_inference(
+                    image_bytes=image_bytes,
+                    depth_model_key=depth,
+                    device_str=device,
+                    confidence_threshold=confidence,
+                    progress_cb=_cb,
+                )
+            except Exception as exc:
+                st.error(f"Inference failed: {exc}", icon="🚫")
+                st.stop()
+
+            st.session_state.inference_results = results
+            st.session_state.current_screen    = "results_screen"
+            st.rerun()
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -594,30 +655,75 @@ elif current_screen == "results_screen":
 
     st.markdown('<div class="step-pill">Step 3 — Results</div>', unsafe_allow_html=True)
 
+    res  = st.session_state.inference_results or {}
+    det  = st.session_state.detection_model
+    dep  = st.session_state.depth_model
+    conf = st.session_state.confidence
+    dev  = st.session_state.device
+
+    found       = res.get("detection_found", False)
+    depth_val   = res.get("depth_value")
+    depth_min   = res.get("depth_min")
+    depth_max   = res.get("depth_max")
+    det_conf    = res.get("detection_confidence")
+    dep_consist = res.get("depth_consistency")
+    inf_ms      = res.get("inference_time_ms", 0)
+    dev_used    = res.get("device_used", dev.lower())
+    encoder     = res.get("encoder", "—")
+    img_bytes   = res.get("annotated_image_bytes")
+
     col_summary, col_output = st.columns([1, 2], gap="large")
 
     # ── Left: Results summary ────────────────────────────────────────────────
     with col_summary:
         st.markdown('<div class="card">', unsafe_allow_html=True)
-
         st.markdown(
             "<h3 style='text-decoration:underline; text-underline-offset:5px;'>"
             "📊 Results Summary</h3>",
             unsafe_allow_html=True,
         )
 
-        det   = st.session_state.detection_model
-        dep   = st.session_state.depth_model
-        conf  = st.session_state.confidence
-        dev   = st.session_state.device
-        inf_t = st.session_state.inference_time or fake_inference_time()
+        # Detection status badge
+        if found:
+            status_html = (
+                "<span style='background:rgba(74,222,128,0.15);border:1px solid rgba(74,222,128,0.4);"
+                "border-radius:999px;padding:0.2rem 0.7rem;color:#4ade80;font-weight:600;"
+                "font-size:0.8rem;'>✅ Hot Heel Detected</span>"
+            )
+        else:
+            status_html = (
+                "<span style='background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);"
+                "border-radius:999px;padding:0.2rem 0.7rem;color:#f87171;font-weight:600;"
+                "font-size:0.8rem;'>❌ No Detection</span>"
+            )
+        st.markdown(
+            f"<div style='margin-bottom:0.8rem;'>{status_html}</div>",
+            unsafe_allow_html=True,
+        )
+
+        depth_str    = f"{depth_val:.3f} m" if depth_val is not None else "N/A"
+        range_str    = (
+            f"[{depth_min:.2f}, {depth_max:.2f}] m"
+            if depth_min is not None else "N/A"
+        )
+        det_conf_str = (
+            f"{det_conf * 100:.1f}%" if det_conf is not None else "N/A"
+        )
+        dep_cons_str = (
+            f"{dep_consist * 100:.1f}%  (spatial consistency)"
+            if dep_consist is not None else "N/A"
+        )
 
         metrics = [
-            ("Model (Combo)",      f"{det} / {dep}",     ""),
-            ("Hardware",           dev,                   "accent-purple"),
-            ("Conf. Score",        f"{conf}%",            "accent-blue"),
-            ("Depth of Hot Heel",  "2.3 units",           ""),
-            ("Inference Time",     f"{inf_t} ms",         "accent-green"),
+            ("Model Combo",            f"{det} / {dep}",     ""),
+            ("Hardware",               f"{dev} ({dev_used})", "accent-purple"),
+            ("Encoder",                encoder,               "accent-purple"),
+            ("Conf. Threshold",        f"{conf}%",            "accent-blue"),
+            ("Detection Confidence",   det_conf_str,          "accent-blue"),
+            ("Depth of Hot Heel",      depth_str,             ""),
+            ("Depth Range",            range_str,             ""),
+            ("Depth Consistency",      dep_cons_str,          "accent-blue"),
+            ("Inference Time",         f"{inf_ms} ms",        "accent-green"),
         ]
 
         for label, value, accent in metrics:
@@ -629,7 +735,6 @@ elif current_screen == "results_screen":
                 unsafe_allow_html=True,
             )
 
-        # Video range recap only if video was used
         if is_video():
             v_start, v_end = st.session_state.video_range
             st.markdown(
@@ -641,6 +746,18 @@ elif current_screen == "results_screen":
             )
 
         st.markdown("<br>", unsafe_allow_html=True)
+
+        # Download button for annotated image
+        if img_bytes is not None:
+            st.download_button(
+                label="⬇️ Download Annotated Image",
+                data=img_bytes,
+                file_name="annotated_depth.png",
+                mime="image/png",
+                use_container_width=True,
+            )
+            st.markdown("<br>", unsafe_allow_html=True)
+
         st.button("🔄 Start Over", key="btn_start_over", on_click=start_over, use_container_width=True)
         st.markdown("</div>", unsafe_allow_html=True)
 
@@ -648,91 +765,38 @@ elif current_screen == "results_screen":
     with col_output:
         st.markdown('<div class="card"><h3>🎯 Annotated Output</h3>', unsafe_allow_html=True)
 
-        # Build placeholder annotated image via PIL
-        W, H = 680, 420
-        img = Image.new("RGB", (W, H), (10, 15, 28))
-        draw = ImageDraw.Draw(img)
-
-        # Furnace glow rings
-        for r in range(130, 0, -5):
-            t = r / 130
-            fill = (
-                int(220 * (1 - t) + 10 * t),
-                int(60  * (1 - t) + 10 * t),
-                int(10  * (1 - t) + 20 * t),
+        if img_bytes is not None:
+            st.image(img_bytes, use_container_width=True)
+            st.markdown(
+                "<p class='annotated-label'>🖼️ <b>Annotated Image</b> — "
+                "YOLO bounding box + metric depth at hot-heel centre.</p>",
+                unsafe_allow_html=True,
             )
-            draw.ellipse(
-                [(W // 2 - r * 2, H // 2 - r), (W // 2 + r * 2, H // 2 + r)],
-                fill=fill,
+        elif not found:
+            # Show original image with a warning
+            file_obj = st.session_state.uploaded_file
+            if file_obj is not None:
+                file_obj.seek(0)
+                st.image(file_obj, use_container_width=True)
+            st.warning(
+                "No hot heel was detected in this image. "
+                "Try adjusting the confidence threshold or uploading a different image.",
+                icon="⚠️",
             )
-
-        # Dark overlay
-        overlay = Image.new("RGBA", (W, H), (10, 15, 28, 175))
-        img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-        draw = ImageDraw.Draw(img)
-
-        # Bounding box
-        bx1, by1, bx2, by2 = 220, 120, 460, 300
-        draw.rectangle([bx1, by1, bx2, by2], outline=(249, 115, 22), width=3)
-
-        # Corner accents
-        cl = 20
-        for cx, cy, dx, dy in [(bx1, by1, 1, 1), (bx2, by1, -1, 1),
-                                (bx1, by2, 1, -1), (bx2, by2, -1, -1)]:
-            draw.line([(cx, cy), (cx + dx * cl, cy)], fill=(239, 68, 68), width=3)
-            draw.line([(cx, cy), (cx, cy + dy * cl)], fill=(239, 68, 68), width=3)
-
-        # Label chip
-        try:
-            font_sm = ImageFont.truetype("arial.ttf", 12)
-            font_md = ImageFont.truetype("arial.ttf", 14)
-        except Exception:
-            font_sm = font_md = ImageFont.load_default()
-
-        lbl = f"Hot Heel  {conf}%"
-        lbl_w = len(lbl) * 8 + 12
-        lbl_y = by1 - 24 if by1 > 28 else by1 + 4
-        draw.rounded_rectangle([bx1, lbl_y, bx1 + lbl_w, lbl_y + 20], radius=4, fill=(249, 115, 22))
-        draw.text((bx1 + 6, lbl_y + 3), lbl, fill=(255, 255, 255), font=font_sm)
-
-        # Depth measurement line
-        cx_box = (bx1 + bx2) // 2
-        cy_box = (by1 + by2) // 2
-        draw.line([(cx_box, cy_box), (cx_box, H - 45)], fill=(56, 189, 248), width=2)
-        draw.ellipse([(cx_box - 5, cy_box - 5), (cx_box + 5, cy_box + 5)], fill=(56, 189, 248))
-        draw.ellipse([(cx_box - 4, H - 48), (cx_box + 4, H - 40)], fill=(56, 189, 248))
-
-        depth_lbl = f"Depth: 2.3 units  |  {inf_t} ms  [{dev}]"
-        draw.rounded_rectangle(
-            [cx_box + 10, H - 60, cx_box + 10 + len(depth_lbl) * 7, H - 40],
-            radius=4,
-            fill=(15, 23, 42),
-        )
-        draw.text((cx_box + 14, H - 57), depth_lbl, fill=(56, 189, 248), font=font_sm)
-
-        # Watermark
-        draw.text((8, H - 18), "Phase 1 — Placeholder Annotation", fill=(51, 65, 85), font=font_sm)
-
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        buf.seek(0)
-
-        st.image(buf, use_container_width=True)
-        st.markdown(
-            "<p class='annotated-label'>🖼️ <b>Annotated Video / Image Snippet</b> — "
-            "Bounding box and depth line are static placeholders (Phase 1).</p>",
-            unsafe_allow_html=True,
-        )
+        else:
+            st.info("No image available.", icon="ℹ️")
 
         # Info bar
+        depth_display = f"{depth_val:.3f} m" if depth_val is not None else "not detected"
         st.markdown(
             f"<div style='margin-top:0.8rem; padding:0.65rem 1rem; "
             f"background:rgba(249,115,22,0.08); border:1px solid rgba(249,115,22,0.2); "
             f"border-radius:8px; font-size:0.8rem; color:#94a3b8;'>"
             f"🔥 <b style='color:#fb923c'>{det}</b> detection · "
-            f"<b style='color:#fb923c'>{dep}</b> depth model · "
-            f"<b style='color:#a78bfa'>{dev}</b> · "
-            f"<b style='color:#4ade80'>{inf_t} ms</b> inference"
+            f"<b style='color:#fb923c'>{dep}</b> depth ({encoder}) · "
+            f"<b style='color:#a78bfa'>{dev_used}</b> · "
+            f"<b style='color:#4ade80'>{inf_ms} ms</b> · "
+            f"depth <b style='color:#38bdf8'>{depth_display}</b>"
             f"</div>",
             unsafe_allow_html=True,
         )
