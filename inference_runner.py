@@ -49,6 +49,13 @@ _DEPTH_CHECKPOINTS = {
 
 _MODEL_TYPE_MAP = {"DA2": "da2", "DA3": "da3", "ZOE": "zoe"}
 
+# BGR label colours per depth model
+_MODEL_COLORS_BGR = {
+    "DA2": (0, 255, 255),    # cyan
+    "DA3": (80, 180, 255),   # sky-blue
+    "ZOE": (0, 220, 100),    # green
+}
+
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 def _patch_beit_drop_path():
@@ -308,4 +315,173 @@ def run_inference(
         "inference_time_ms":     inference_time_ms,
         "device_used":           actual_dev,
         "encoder":               encoder,
+    }
+
+
+def run_multi_model_inference(
+    image_bytes: bytes,
+    depth_model_keys: list,
+    device_str: str,
+    confidence_threshold: int = 50,
+    progress_cb: Optional[Callable[[float, str], None]] = None,
+) -> dict:
+    """
+    Run YOLO once, then run each depth model in *depth_model_keys*.
+
+    Progress bands
+    ──────────────
+    0.00–0.05  load YOLO
+    0.05–0.30  load depth models  (0.25 / n  each)
+    0.30–0.50  YOLO inference
+    0.50–0.85  depth inference    (0.35 / n  each)
+    0.85–1.00  annotation + encode
+
+    Returns a dict with:
+        detection_found      : bool
+        detection_confidence : float | None
+        depth_per_model      : dict  {model_key: float | None}
+        depth_value          : float | None   (mean across models)
+        depth_min            : float | None   (from first model's map)
+        depth_max            : float | None
+        depth_consistency    : float | None   (from first model)
+        annotated_image_bytes: bytes | None   (PNG, multi-label)
+        inference_time_ms    : float
+        device_used          : str
+        encoder              : str            (first model)
+        encoders             : dict           {model_key: encoder_name}
+    """
+    actual_dev = "cuda" if (device_str == "GPU" and torch.cuda.is_available()) else "cpu"
+    device     = torch.device(actual_dev)
+    yolo_conf  = max(0.01, min(0.99, confidence_threshold / 100.0))
+    t0         = time.perf_counter()
+    n_models   = max(len(depth_model_keys), 1)
+
+    if progress_cb:
+        progress_cb(0.02, "Loading YOLO detection model…")
+    yolo = _cached_yolo()
+
+    model_assets: dict = {}
+    for i, key in enumerate(depth_model_keys):
+        model_type = _MODEL_TYPE_MAP[key]
+        if progress_cb:
+            progress_cb(0.05 + (i / n_models) * 0.25, f"Loading {key} depth model…")
+        m, input_size, max_depth, enc_name = _cached_depth_model(model_type, actual_dev)
+        model_assets[key] = (m, input_size, max_depth, enc_name)
+
+    if progress_cb:
+        progress_cb(0.32, f"Running hot-heel detection (conf ≥ {confidence_threshold}%)…")
+    nparr     = np.frombuffer(image_bytes, np.uint8)
+    image_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    if image_bgr is None:
+        raise ValueError("Could not decode image — unsupported format or corrupted file.")
+    H, W = image_bgr.shape[:2]
+
+    yolo_results = yolo(image_bgr, conf=yolo_conf, verbose=False)
+    hot_heel_box = get_centermost_hot_heel_coords(yolo_results[0], W)
+    det_conf     = _extract_detection_confidence(yolo_results[0], hot_heel_box)
+
+    first_key     = depth_model_keys[0] if depth_model_keys else None
+    first_encoder = model_assets[first_key][3] if first_key else "—"
+    encoders      = {k: v[3] for k, v in model_assets.items()}
+
+    if hot_heel_box is None:
+        return {
+            "detection_found":       False,
+            "detection_confidence":  None,
+            "depth_per_model":       {k: None for k in depth_model_keys},
+            "depth_value":           None,
+            "depth_min":             None,
+            "depth_max":             None,
+            "depth_consistency":     None,
+            "annotated_image_bytes": None,
+            "inference_time_ms":     round((time.perf_counter() - t0) * 1000, 1),
+            "device_used":           actual_dev,
+            "encoder":               first_encoder,
+            "encoders":              encoders,
+        }
+
+    x1, y1, x2, y2 = [int(v) for v in hot_heel_box]
+    cx, cy          = (x1 + x2) // 2, (y1 + y2) // 2
+
+    depth_per_model: dict = {}
+    consistency           = None
+    depth_min             = None
+    depth_max             = None
+
+    for i, key in enumerate(depth_model_keys):
+        m, input_size, _, _ = model_assets[key]
+        model_type           = _MODEL_TYPE_MAP[key]
+        if progress_cb:
+            progress_cb(0.50 + (i / n_models) * 0.35, f"Running {key} depth inference…")
+        depth_map = _predict_depth(m, model_type, image_bgr, input_size, device)
+        depth_per_model[key] = float(depth_map[cy, cx])
+        if i == 0:
+            consistency = _depth_consistency(depth_map, x1, y1, x2, y2)
+            depth_min   = float(depth_map.min())
+            depth_max   = float(depth_map.max())
+
+    valid_depths = [v for v in depth_per_model.values() if v is not None]
+    depth_value  = float(np.mean(valid_depths)) if valid_depths else None
+
+    if progress_cb:
+        progress_cb(0.88, "Annotating output image…")
+
+    annotated  = image_bgr.copy()
+    cv2.rectangle(annotated, (x1, y1), (x2, y2), (0, 255, 0), 2)
+    cv2.circle(annotated, (cx, cy), 5, (0, 0, 255), -1)
+
+    font       = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.62
+    thickness  = 2
+
+    label_specs = []
+    for key, dv in depth_per_model.items():
+        txt = f"Depth ({key}): {dv:.2f}m" if dv is not None else f"Depth ({key}): N/A"
+        (tw, th), _ = cv2.getTextSize(txt, font, font_scale, thickness)
+        color = _MODEL_COLORS_BGR.get(key, (0, 255, 255))
+        label_specs.append((txt, tw, th, color))
+
+    if label_specs:
+        row_h = max(th for _, _, th, _ in label_specs) + 8
+        for row_idx, (txt, tw, th, color) in enumerate(label_specs):
+            y_text = max(y1 - 6 - row_idx * row_h, th + 6)
+            cv2.rectangle(
+                annotated,
+                (x1, y_text - th - 4),
+                (x1 + tw + 10, y_text + 4),
+                (15, 15, 15), cv2.FILLED,
+            )
+            cv2.rectangle(
+                annotated,
+                (x1, y_text - th - 4),
+                (x1 + tw + 10, y_text + 4),
+                color, 1,
+            )
+            cv2.putText(
+                annotated, txt, (x1 + 5, y_text),
+                font, font_scale, color, thickness, cv2.LINE_AA,
+            )
+
+    rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+    pil = Image.fromarray(rgb)
+    buf = io.BytesIO()
+    pil.save(buf, format="PNG")
+
+    inference_time_ms = round((time.perf_counter() - t0) * 1000, 1)
+    if progress_cb:
+        progress_cb(1.0, "Done!")
+
+    return {
+        "detection_found":       True,
+        "detection_confidence":  det_conf,
+        "depth_per_model":       depth_per_model,
+        "depth_value":           depth_value,
+        "depth_min":             depth_min,
+        "depth_max":             depth_max,
+        "depth_consistency":     consistency,
+        "annotated_image_bytes": buf.getvalue(),
+        "inference_time_ms":     inference_time_ms,
+        "device_used":           actual_dev,
+        "encoder":               first_encoder,
+        "encoders":              encoders,
     }

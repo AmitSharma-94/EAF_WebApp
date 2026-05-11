@@ -1,11 +1,12 @@
 """
-Hot Heel Detection Streamlit App — Phase 1 (UI / No ML)
+Hot Heel Detection Streamlit App
 Author: AI IDE
 """
 
-import random
+import numpy as np
+import plotly.graph_objects as go
 import streamlit as st
-from inference_runner import run_inference, cuda_available
+from inference_runner import run_multi_model_inference, cuda_available
 
 # ────────────────────────────────────────────────────────────────────────────
 # Page config
@@ -282,15 +283,19 @@ st.markdown(
 # ────────────────────────────────────────────────────────────────────────────
 DEFAULTS = {
     "current_screen": "upload_screen",
-    "uploaded_file": None,
-    "source_type": None,       # "image_file" | "video_file" | "camera"
+    "uploaded_files": [],       # list of UploadedFile objects
+    "uploaded_file": None,      # kept for camera compatibility
+    "source_type": None,        # "image_file" | "video_file" | "camera"
     "detection_model": "Yolo",
     "depth_model": "DA3",
+    "depth_models": ["DA3"],
     "device": "GPU",
-    "confidence": 75,
+    "confidence": 25,
     "video_range": (10, 25),
     "inference_time": None,
     "inference_results": None,
+    "inference_results_list": [],
+    "current_result_idx": 0,
 }
 for k, v in DEFAULTS.items():
     if k not in st.session_state:
@@ -397,34 +402,38 @@ if current_screen == "upload_screen":
 
     # ── Left: File uploader ──────────────────────────────────────────────────
     with col_upload:
-        st.markdown('<div class="card"><h3>📁 Image / Video Upload</h3>', unsafe_allow_html=True)
+        st.markdown('<div class="card"><h3>📁 Image Upload</h3>', unsafe_allow_html=True)
 
-        uploaded = st.file_uploader(
-            "Drop a file here or click to browse",
-            type=["jpg", "jpeg", "png", "mp4"],
+        uploaded_list = st.file_uploader(
+            "Drop files here or click to browse",
+            type=["jpg", "jpeg", "png"],
             key="file_uploader_widget",
+            accept_multiple_files=True,
             label_visibility="collapsed",
         )
 
-        if uploaded is not None:
-            st.session_state.uploaded_file = uploaded
-            st.session_state.source_type = (
-                "video_file" if uploaded.type == "video/mp4" else "image_file"
-            )
+        if uploaded_list:
+            st.session_state.uploaded_files = uploaded_list
+            st.session_state.uploaded_file = uploaded_list[0]
+            st.session_state.source_type = "image_file"
 
-            if uploaded.type.startswith("image"):
-                st.image(uploaded, caption=f"📷 {uploaded.name}", use_container_width=True)
-            else:
-                st.video(uploaded)
+            n = len(uploaded_list)
+            st.success(f"✅ **{n} image{'s' if n > 1 else ''}** loaded")
 
-            st.success(f"✅ **{uploaded.name}** loaded  ({uploaded.type})")
+            # Thumbnail grid (up to 3 columns)
+            n_cols = min(n, 3)
+            thumb_cols = st.columns(n_cols)
+            for i, f in enumerate(uploaded_list):
+                with thumb_cols[i % n_cols]:
+                    st.image(f, caption=f.name, use_container_width=True)
+
             st.button("⚙️ Proceed to Configuration →", key="btn_upload_proceed",
                       on_click=lambda: nav_to("config_screen"))
         else:
             st.markdown(
                 "<div class='media-placeholder'>"
                 "<span style='font-size:2rem'>📂</span>"
-                "<span>JPG · PNG · MP4 accepted</span></div>",
+                "<span>JPG · PNG accepted · select multiple images at once</span></div>",
                 unsafe_allow_html=True,
             )
 
@@ -441,8 +450,9 @@ if current_screen == "upload_screen":
         )
 
         if camera_image is not None:
-            st.session_state.uploaded_file = camera_image
-            st.session_state.source_type   = "camera"
+            st.session_state.uploaded_file  = camera_image
+            st.session_state.uploaded_files = [camera_image]
+            st.session_state.source_type    = "camera"
             st.success("✅ Image captured successfully!")
             st.button("⚙️ Proceed to Configuration →", key="btn_camera_proceed",
                       on_click=lambda: nav_to("config_screen"))
@@ -477,15 +487,16 @@ elif current_screen == "config_screen":
                 unsafe_allow_html=True,
             )
 
-            # Depth model
+            # Depth model (multi-select)
             st.markdown('<p class="ctrl-label">Monocular Depth Estimation</p>', unsafe_allow_html=True)
-            depth = st.radio(
-                "Depth Model",
+            depth_models_sel = st.multiselect(
+                "Depth Models",
                 options=["DA2", "DA3", "ZOE"],
-                index=["DA2", "DA3", "ZOE"].index(st.session_state.depth_model),
-                horizontal=True,
+                default=st.session_state.depth_models,
                 label_visibility="collapsed",
             )
+            if not depth_models_sel:
+                st.warning("Select at least one depth model.", icon="⚠️")
 
             # Hardware (GPU / CPU)
             st.markdown('<p class="ctrl-label">Hardware Target</p>', unsafe_allow_html=True)
@@ -528,7 +539,8 @@ elif current_screen == "config_screen":
         with col_preview:
             st.markdown('<div class="card"><h3>🖼️ Media Preview</h3>', unsafe_allow_html=True)
 
-            source = st.session_state.uploaded_file
+            sources = st.session_state.uploaded_files
+            source = sources[0] if sources else st.session_state.uploaded_file
             if source is not None:
                 try:
                     src_type = st.session_state.source_type
@@ -536,6 +548,11 @@ elif current_screen == "config_screen":
                         st.video(source)
                     else:
                         st.image(source, use_container_width=True)
+                        if len(sources) > 1:
+                            st.caption(
+                                f"Showing image 1 of {len(sources)} — "
+                                "all images will be processed sequentially."
+                            )
                 except Exception:
                     st.markdown('<div class="media-placeholder">🖼️ Preview unavailable</div>',
                                 unsafe_allow_html=True)
@@ -585,15 +602,19 @@ elif current_screen == "config_screen":
         # ── Pre-flight checks ──────────────────────────────────────────────────
         _ok = True
 
-        if st.session_state.uploaded_file is None:
-            st.error("No file uploaded. Go back to Step 1 and upload an image.", icon="🚫")
+        if not st.session_state.uploaded_files:
+            st.error("No images uploaded. Go back to Step 1 and upload at least one image.", icon="🚫")
             _ok = False
 
         if _ok and st.session_state.source_type == "video_file":
             st.error(
-                "Video inference is not yet supported. Please upload a still image (JPG / PNG).",
+                "Video inference is not yet supported. Please upload still images (JPG / PNG).",
                 icon="🚫",
             )
+            _ok = False
+
+        if _ok and not depth_models_sel:
+            st.error("Select at least one depth model.", icon="🚫")
             _ok = False
 
         if _ok and confidence < 5:
@@ -605,15 +626,20 @@ elif current_screen == "config_screen":
 
         if _ok:
             st.session_state.detection_model = detection
-            st.session_state.depth_model     = depth
+            st.session_state.depth_models    = depth_models_sel
+            st.session_state.depth_model     = depth_models_sel[0]
             st.session_state.device          = device
             st.session_state.confidence      = confidence
             st.session_state.video_range     = video_range
 
+            uploaded_files = st.session_state.uploaded_files
+            total = len(uploaded_files)
+
             st.markdown("<hr class='div-line'>", unsafe_allow_html=True)
             st.markdown(
-                "<div style='text-align:center;margin-bottom:0.5rem;font-size:0.9rem;"
-                "color:#94a3b8;'>Running inference pipeline…</div>",
+                f"<div style='text-align:center;margin-bottom:0.5rem;font-size:0.9rem;"
+                f"color:#94a3b8;'>Running inference on {total} image{'s' if total > 1 else ''} "
+                f"× {len(depth_models_sel)} model{'s' if len(depth_models_sel) > 1 else ''}…</div>",
                 unsafe_allow_html=True,
             )
             status_text  = st.empty()
@@ -625,26 +651,36 @@ elif current_screen == "config_screen":
                     f"font-size:0.88rem;'>⏳ {msg}</div>",
                     unsafe_allow_html=True,
                 )
-                progress_bar.progress(frac)
+                progress_bar.progress(min(frac, 1.0))
 
-            file_obj = st.session_state.uploaded_file
-            file_obj.seek(0)
-            image_bytes = file_obj.read()
+            results_list = []
+            for i, file_obj in enumerate(uploaded_files):
+                def _cb_i(frac: float, msg: str, _i: int = i):
+                    _cb(
+                        (_i + frac) / total,
+                        f"[{_i + 1}/{total}] {msg}",
+                    )
 
-            try:
-                results = run_inference(
-                    image_bytes=image_bytes,
-                    depth_model_key=depth,
-                    device_str=device,
-                    confidence_threshold=confidence,
-                    progress_cb=_cb,
-                )
-            except Exception as exc:
-                st.error(f"Inference failed: {exc}", icon="🚫")
-                st.stop()
+                file_obj.seek(0)
+                image_bytes = file_obj.read()
+                try:
+                    result = run_multi_model_inference(
+                        image_bytes=image_bytes,
+                        depth_model_keys=depth_models_sel,
+                        device_str=device,
+                        confidence_threshold=confidence,
+                        progress_cb=_cb_i,
+                    )
+                    result["_filename"] = getattr(file_obj, "name", f"image_{i + 1}")
+                    results_list.append(result)
+                except Exception as exc:
+                    st.error(f"Inference failed on image {i + 1} ({getattr(file_obj, 'name', '')}): {exc}", icon="🚫")
+                    st.stop()
 
-            st.session_state.inference_results = results
-            st.session_state.current_screen    = "results_screen"
+            st.session_state.inference_results_list = results_list
+            st.session_state.inference_results      = results_list[0] if results_list else {}
+            st.session_state.current_result_idx     = 0
+            st.session_state.current_screen         = "results_screen"
             st.rerun()
 
 
@@ -655,22 +691,33 @@ elif current_screen == "results_screen":
 
     st.markdown('<div class="step-pill">Step 3 — Results</div>', unsafe_allow_html=True)
 
-    res  = st.session_state.inference_results or {}
     det  = st.session_state.detection_model
     dep  = st.session_state.depth_model
     conf = st.session_state.confidence
     dev  = st.session_state.device
 
-    found       = res.get("detection_found", False)
-    depth_val   = res.get("depth_value")
-    depth_min   = res.get("depth_min")
-    depth_max   = res.get("depth_max")
-    det_conf    = res.get("detection_confidence")
-    dep_consist = res.get("depth_consistency")
-    inf_ms      = res.get("inference_time_ms", 0)
-    dev_used    = res.get("device_used", dev.lower())
-    encoder     = res.get("encoder", "—")
-    img_bytes   = res.get("annotated_image_bytes")
+    results_list = st.session_state.inference_results_list
+    if not results_list:
+        results_list = [st.session_state.inference_results or {}]
+
+    n_results = len(results_list)
+    idx = int(st.session_state.get("current_result_idx", 0))
+    idx = max(0, min(idx, n_results - 1))
+
+    res = results_list[idx]
+
+    found           = res.get("detection_found", False)
+    depth_val       = res.get("depth_value")
+    depth_min       = res.get("depth_min")
+    depth_max       = res.get("depth_max")
+    det_conf        = res.get("detection_confidence")
+    dep_consist     = res.get("depth_consistency")
+    inf_ms          = res.get("inference_time_ms", 0)
+    dev_used        = res.get("device_used", dev.lower())
+    img_bytes       = res.get("annotated_image_bytes")
+    filename        = res.get("_filename", f"Image {idx + 1}")
+    depth_per_model = res.get("depth_per_model") or {}
+    encoders        = res.get("encoders") or {"—": res.get("encoder", "—")}
 
     col_summary, col_output = st.columns([1, 2], gap="large")
 
@@ -678,8 +725,8 @@ elif current_screen == "results_screen":
     with col_summary:
         st.markdown('<div class="card">', unsafe_allow_html=True)
         st.markdown(
-            "<h3 style='text-decoration:underline; text-underline-offset:5px;'>"
-            "📊 Results Summary</h3>",
+            f"<h3 style='text-decoration:underline; text-underline-offset:5px;'>"
+            f"📊 Results — {filename}</h3>",
             unsafe_allow_html=True,
         )
 
@@ -701,7 +748,6 @@ elif current_screen == "results_screen":
             unsafe_allow_html=True,
         )
 
-        depth_str    = f"{depth_val:.3f} m" if depth_val is not None else "N/A"
         range_str    = (
             f"[{depth_min:.2f}, {depth_max:.2f}] m"
             if depth_min is not None else "N/A"
@@ -714,19 +760,10 @@ elif current_screen == "results_screen":
             if dep_consist is not None else "N/A"
         )
 
-        metrics = [
-            ("Model Combo",            f"{det} / {dep}",     ""),
-            ("Hardware",               f"{dev} ({dev_used})", "accent-purple"),
-            ("Encoder",                encoder,               "accent-purple"),
-            ("Conf. Threshold",        f"{conf}%",            "accent-blue"),
-            ("Detection Confidence",   det_conf_str,          "accent-blue"),
-            ("Depth of Hot Heel",      depth_str,             ""),
-            ("Depth Range",            range_str,             ""),
-            ("Depth Consistency",      dep_cons_str,          "accent-blue"),
-            ("Inference Time",         f"{inf_ms} ms",        "accent-green"),
-        ]
+        sel_keys    = list(depth_per_model.keys())
+        combo_str   = f"{det} / {', '.join(sel_keys) if sel_keys else dep}"
 
-        for label, value, accent in metrics:
+        def _row(label, value, accent=""):
             st.markdown(
                 f"<div class='metric-row {accent}'>"
                 f"<p class='metric-label'>{label}</p>"
@@ -735,24 +772,26 @@ elif current_screen == "results_screen":
                 unsafe_allow_html=True,
             )
 
-        if is_video():
-            v_start, v_end = st.session_state.video_range
-            st.markdown(
-                f"<div class='metric-row accent-blue'>"
-                f"<p class='metric-label'>Video Snippet</p>"
-                f"<p class='metric-value'>{v_start}s → {v_end}s</p>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
+        _row("Model Combo",          combo_str,             "")
+        _row("Hardware",             f"{dev} ({dev_used})", "accent-purple")
+        for mk, enc in encoders.items():
+            _row(f"Encoder ({mk})", enc, "accent-purple")
+        _row("Conf. Threshold",      f"{conf}%",            "accent-blue")
+        _row("Detection Confidence", det_conf_str,          "accent-blue")
+        for mk, dv in depth_per_model.items():
+            dstr = f"{dv:.3f} m" if dv is not None else "N/A"
+            _row(f"Depth ({mk})", dstr, "")
+        _row("Depth Range",         range_str,              "")
+        _row("Depth Consistency",   dep_cons_str,           "accent-blue")
+        _row("Inference Time",      f"{inf_ms} ms",         "accent-green")
 
         st.markdown("<br>", unsafe_allow_html=True)
 
-        # Download button for annotated image
         if img_bytes is not None:
             st.download_button(
                 label="⬇️ Download Annotated Image",
                 data=img_bytes,
-                file_name="annotated_depth.png",
+                file_name=f"annotated_{filename}",
                 mime="image/png",
                 use_container_width=True,
             )
@@ -761,10 +800,32 @@ elif current_screen == "results_screen":
         st.button("🔄 Start Over", key="btn_start_over", on_click=start_over, use_container_width=True)
         st.markdown("</div>", unsafe_allow_html=True)
 
-    # ── Right: Annotated output ──────────────────────────────────────────────
+    # ── Right: Annotated output with navigation ──────────────────────────────
     with col_output:
         st.markdown('<div class="card"><h3>🎯 Annotated Output</h3>', unsafe_allow_html=True)
 
+        # ── Image navigation bar ─────────────────────────────────────────────
+        if n_results > 1:
+            nav_prev, nav_counter, nav_next = st.columns([1, 2, 1])
+            with nav_prev:
+                if st.button("← Prev", key="btn_prev_img", disabled=(idx == 0),
+                             use_container_width=True):
+                    st.session_state.current_result_idx = idx - 1
+                    st.rerun()
+            with nav_counter:
+                st.markdown(
+                    f"<div style='text-align:center;padding:0.4rem 0;"
+                    f"color:#94a3b8;font-size:0.85rem;font-weight:600;'>"
+                    f"Image {idx + 1} / {n_results}</div>",
+                    unsafe_allow_html=True,
+                )
+            with nav_next:
+                if st.button("Next →", key="btn_next_img", disabled=(idx == n_results - 1),
+                             use_container_width=True):
+                    st.session_state.current_result_idx = idx + 1
+                    st.rerun()
+
+        # ── Image display ────────────────────────────────────────────────────
         if img_bytes is not None:
             st.image(img_bytes, use_container_width=True)
             st.markdown(
@@ -773,11 +834,10 @@ elif current_screen == "results_screen":
                 unsafe_allow_html=True,
             )
         elif not found:
-            # Show original image with a warning
-            file_obj = st.session_state.uploaded_file
-            if file_obj is not None:
-                file_obj.seek(0)
-                st.image(file_obj, use_container_width=True)
+            orig_files = st.session_state.uploaded_files
+            if orig_files and idx < len(orig_files):
+                orig_files[idx].seek(0)
+                st.image(orig_files[idx], use_container_width=True)
             st.warning(
                 "No hot heel was detected in this image. "
                 "Try adjusting the confidence threshold or uploading a different image.",
@@ -786,19 +846,158 @@ elif current_screen == "results_screen":
         else:
             st.info("No image available.", icon="ℹ️")
 
-        # Info bar
-        depth_display = f"{depth_val:.3f} m" if depth_val is not None else "not detected"
+        depth_parts = " · ".join(
+            f"<b style='color:#38bdf8'>{mk}: {dv:.3f}m</b>"
+            for mk, dv in depth_per_model.items() if dv is not None
+        ) or "not detected"
+        models_label = ", ".join(sel_keys) if sel_keys else dep
         st.markdown(
             f"<div style='margin-top:0.8rem; padding:0.65rem 1rem; "
             f"background:rgba(249,115,22,0.08); border:1px solid rgba(249,115,22,0.2); "
             f"border-radius:8px; font-size:0.8rem; color:#94a3b8;'>"
             f"🔥 <b style='color:#fb923c'>{det}</b> detection · "
-            f"<b style='color:#fb923c'>{dep}</b> depth ({encoder}) · "
+            f"<b style='color:#fb923c'>{models_label}</b> · "
             f"<b style='color:#a78bfa'>{dev_used}</b> · "
             f"<b style='color:#4ade80'>{inf_ms} ms</b> · "
-            f"depth <b style='color:#38bdf8'>{depth_display}</b>"
+            f"{depth_parts}"
             f"</div>",
             unsafe_allow_html=True,
         )
 
         st.markdown("</div>", unsafe_allow_html=True)
+
+    # ════════════════════════════════════════════════════════════════════════
+    # Aggregate statistics (only meaningful with multiple images)
+    # ════════════════════════════════════════════════════════════════════════
+    st.markdown("<hr class='div-line'>", unsafe_allow_html=True)
+    st.markdown(
+        "<div style='font-size:1rem;font-weight:600;color:#f1f5f9;"
+        "margin-bottom:0.8rem;'>📈 Aggregate Results Across All Images</div>",
+        unsafe_allow_html=True,
+    )
+
+    # Collect per-model depth lists and overall timing/detection stats
+    all_model_keys = sorted({
+        mk
+        for r in results_list
+        for mk in r.get("depth_per_model", {}).keys()
+    })
+    depths_per_model = {
+        mk: [
+            r["depth_per_model"][mk]
+            for r in results_list
+            if r.get("depth_per_model", {}).get(mk) is not None
+        ]
+        for mk in all_model_keys
+    }
+    inf_times  = [r["inference_time_ms"]    for r in results_list if r.get("inference_time_ms") is not None]
+    det_confs  = [r["detection_confidence"] for r in results_list if r.get("detection_confidence") is not None]
+    n_detected = sum(1 for r in results_list if r.get("detection_found"))
+
+    def _avg_metric(col, label, values, fmt, accent):
+        with col:
+            val_str = fmt.format(float(np.mean(values))) if values else "N/A"
+            st.markdown(
+                f"<div class='metric-row {accent}'>"
+                f"<p class='metric-label'>{label}</p>"
+                f"<p class='metric-value'>{val_str}</p>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+    # Dynamic columns: one per model + Avg Inf Time + Avg Det Conf + Detections
+    agg_cols = st.columns(len(all_model_keys) + 3)
+    for ci, mk in enumerate(all_model_keys):
+        _avg_metric(agg_cols[ci], f"Avg Depth ({mk})", depths_per_model[mk], "{:.3f} m", "")
+    _avg_metric(agg_cols[len(all_model_keys)],     "Avg Inf. Time",       inf_times,  "{:.0f} ms", "accent-green")
+    _avg_metric(agg_cols[len(all_model_keys) + 1], "Avg Det. Confidence", det_confs,  "{:.1%}",    "accent-blue")
+    with agg_cols[len(all_model_keys) + 2]:
+        st.markdown(
+            f"<div class='metric-row accent-purple'>"
+            f"<p class='metric-label'>Detections</p>"
+            f"<p class='metric-value'>{n_detected} / {n_results}</p>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+    # ── Depth histogram (0.2 m bins, grouped bars, one colour per model) ───────
+    _MODEL_COLORS_HEX = {"DA2": "#f97316", "DA3": "#38bdf8", "ZOE": "#4ade80"}
+    all_depths_flat = [d for depths in depths_per_model.values() for d in depths]
+
+    if all_depths_flat:
+        st.markdown(
+            "<div style='font-size:0.85rem;font-weight:600;color:#94a3b8;"
+            "margin:1rem 0 0.4rem 0;text-transform:uppercase;letter-spacing:0.5px;'>"
+            "Depth Distribution Across Images</div>",
+            unsafe_allow_html=True,
+        )
+        bin_min   = np.floor(min(all_depths_flat) / 0.2) * 0.2
+        bin_max   = np.ceil(max(all_depths_flat)  / 0.2) * 0.2
+        bin_edges = np.arange(bin_min, bin_max + 0.2 + 1e-9, 0.2)
+        # Categorical labels: "2.8–3.0", "3.0–3.2", ...
+        bin_labels = [f"{e:.1f}–{e + 0.2:.1f}" for e in bin_edges[:-1]]
+
+        fig = go.Figure()
+        for mk, depths in depths_per_model.items():
+            counts, _ = np.histogram(depths, bins=bin_edges)
+            hover_texts = [
+                f"<b>{mk}</b><br>Range: {lbl}<br>Count: {c} image{'s' if c != 1 else ''}"
+                for lbl, c in zip(bin_labels, counts)
+            ]
+            fig.add_trace(go.Bar(
+                name=mk,
+                x=bin_labels,
+                y=counts,
+                marker=dict(
+                    color=_MODEL_COLORS_HEX.get(mk, "#ffffff"),
+                    line=dict(color="#0a0f1e", width=1.5),
+                    opacity=0.88,
+                ),
+                hovertemplate="%{customdata}<extra></extra>",
+                customdata=hover_texts,
+            ))
+
+        fig.update_layout(
+            barmode="group",
+            bargap=0.18,
+            bargroupgap=0.06,
+            plot_bgcolor="#0a0f1e",
+            paper_bgcolor="#0f172a",
+            font=dict(family="Inter, Segoe UI, sans-serif", color="#94a3b8", size=11),
+            xaxis=dict(
+                title=dict(text="Depth Range (m)", font=dict(color="#64748b", size=11)),
+                tickfont=dict(color="#64748b", size=10),
+                gridcolor="rgba(100,116,139,0.12)",
+                linecolor="#1e293b",
+                tickangle=-30,
+                showgrid=False,
+            ),
+            yaxis=dict(
+                title=dict(text="Image Count", font=dict(color="#64748b", size=11)),
+                tickfont=dict(color="#64748b", size=10),
+                gridcolor="rgba(100,116,139,0.12)",
+                linecolor="#1e293b",
+                dtick=1,
+                rangemode="tozero",
+            ),
+            legend=dict(
+                title=dict(text="Model", font=dict(color="#64748b", size=10)),
+                font=dict(color="#94a3b8", size=11),
+                bgcolor="rgba(30,41,59,0.9)",
+                bordercolor="#334155",
+                borderwidth=1,
+                orientation="v",
+                x=1.01,
+                xanchor="left",
+                y=1,
+                yanchor="top",
+            ),
+            hoverlabel=dict(
+                bgcolor="#1e293b",
+                bordercolor="#334155",
+                font=dict(color="#f1f5f9", size=11),
+            ),
+            margin=dict(l=55, r=110, t=18, b=65),
+            height=310,
+        )
+        st.plotly_chart(fig, use_container_width=True)
