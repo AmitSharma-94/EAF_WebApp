@@ -9,4 +9,4 @@
 *.jpg*
 *.png*
 *.log*
-*.txt*
+*training_log*

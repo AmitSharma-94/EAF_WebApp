@@ -1,0 +1,50 @@
+# Core
+ultralytics==8.4.36
+opencv-python==4.13.0.92
+numpy==2.4.4
+torch==2.11.0
+torchvision==0.26.0
+
+# Depth Anything V2
+transformers==5.5.1
+huggingface_hub==1.9.2
+tokenizers==0.22.2
+safetensors==0.7.0
+
+# MiDaS / timm
+timm==1.0.26
+
+# Marigold
+diffusers==0.37.1
+accelerate==1.13.0
+
+# Depth Anything V3
+pre-commit==4.5.1
+trimesh==4.11.5
+einops==0.8.2
+imageio==2.37.3
+fastapi==0.135.3
+uvicorn==0.44.0
+requests==2.33.1
+typer==0.24.1
+omegaconf==2.3.0
+addict==2.4.0
+evo==1.35.2
+e3nn==0.6.0
+moviepy==1.0.3
+plyfile==1.1.3
+pillow_heif==1.3.0
+pycolmap==4.0.3
+
+# Shared / transitive (pinned for reproducibility)
+scipy==1.17.1
+matplotlib==3.10.8
+pandas==3.0.2
+PyYAML==6.0.3
+tqdm==4.67.3
+sympy==1.14.0
+networkx==3.6.1
+filelock==3.25.2
+fsspec==2026.3.0
+packaging==26.0
+typing_extensions==4.15.0
