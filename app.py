@@ -6,6 +6,10 @@ Wires together page config, styles, session state, navigation bar,
 and the three screen modules in ui/.
 """
 
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 import streamlit as st
 
 from ui.state import SCREENS, init_state, nav_to
