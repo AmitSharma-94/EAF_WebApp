@@ -54,7 +54,7 @@ def run_inference(
         raise ValueError("Could not decode image — unsupported format or corrupted file.")
     H, W = image_bgr.shape[:2]
 
-    yolo_results = yolo(image_bgr, conf=yolo_conf, verbose=False)
+    yolo_results = yolo(image_bgr, conf=yolo_conf, verbose=False, device=device)
     hot_heel_box = get_centermost_hot_heel_coords(yolo_results[0], W)
     det_conf     = extract_detection_confidence(yolo_results[0], hot_heel_box)
 
@@ -171,7 +171,7 @@ def run_multi_model_inference(
         raise ValueError("Could not decode image — unsupported format or corrupted file.")
     H, W = image_bgr.shape[:2]
 
-    yolo_results = yolo(image_bgr, conf=yolo_conf, verbose=False)
+    yolo_results = yolo(image_bgr, conf=yolo_conf, verbose=False, device=device)
     hot_heel_box = get_centermost_hot_heel_coords(yolo_results[0], W)
     det_conf     = extract_detection_confidence(yolo_results[0], hot_heel_box)
 

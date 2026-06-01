@@ -1,0 +1,25 @@
+filename,detection_found,detection_confidence,depth_DA2_m,depth_DA3_m,depth_ZOE_m,depth_min_m,depth_max_m,depth_consistency,inference_time_ms,device_used
+Stahlbereich_Nordost_20220215_170320-1-_second_14_png.rf.e259c73faf1e3f45a9e9e4973734763a.jpg,True,0.6082,3.1497,2.9666,2.9100,1.1810,3.2874,0.9931,872.6,cuda
+
+metric,value
+detection_model,Yolo
+depth_models,"DA2, DA3, ZOE"
+hardware,GPU
+confidence_threshold_pct,25
+total_images,1
+detections,1
+detection_rate_pct,100.0
+avg_detection_confidence,0.6082
+avg_depth_DA2_m,3.1497
+min_depth_DA2_m,3.1497
+max_depth_DA2_m,3.1497
+std_depth_DA2_m,0.0000
+avg_depth_DA3_m,2.9666
+min_depth_DA3_m,2.9666
+max_depth_DA3_m,2.9666
+std_depth_DA3_m,0.0000
+avg_depth_ZOE_m,2.9100
+min_depth_ZOE_m,2.9100
+max_depth_ZOE_m,2.9100
+std_depth_ZOE_m,0.0000
+avg_inference_time_ms,873

@@ -235,6 +235,8 @@ def _handle_submit(detection, depth_models_sel, device, confidence, video_range,
 
 
 def _run_video(depth_models_sel, device, confidence, video_range, target_fps_val, _cb):
+    from datetime import datetime
+    st.session_state.run_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     st.session_state.video_target_fps = target_fps_val
     vf = st.session_state.uploaded_files[0]
     vf.seek(0)
@@ -269,6 +271,8 @@ def _run_video(depth_models_sel, device, confidence, video_range, target_fps_val
 
 
 def _run_images(depth_models_sel, device, confidence, _cb):
+    from datetime import datetime
+    st.session_state.run_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     uploaded_files = st.session_state.uploaded_files
     total          = len(uploaded_files)
     st.markdown(

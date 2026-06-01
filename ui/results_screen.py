@@ -5,7 +5,9 @@ Step 3 — results display for both video and image inference.
 """
 
 import csv
+from datetime import datetime
 import io
+import os
 import zipfile
 
 import numpy as np
@@ -137,6 +139,20 @@ def _build_image_csv(results_list: list) -> bytes:
     return buf.getvalue().encode("utf-8")
 
 
+def _save_to_run_folder(data: bytes, dest_filename: str):
+    """Save the downloaded results to a runs/date_time/ subdirectory with its original filename."""
+    if "run_timestamp" not in st.session_state:
+        st.session_state.run_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        
+    root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    runs_dir = os.path.join(root_dir, "runs", st.session_state.run_timestamp)
+    os.makedirs(runs_dir, exist_ok=True)
+    
+    filepath = os.path.join(runs_dir, dest_filename)
+    with open(filepath, "wb") as f:
+        f.write(data)
+
+
 def render():
     st.markdown('<div class="step-pill">Step 3 — Results</div>', unsafe_allow_html=True)
 
@@ -198,20 +214,29 @@ def _render_video_results():
 
         st.markdown("<br>", unsafe_allow_html=True)
         if vid_bytes:
-            st.download_button(
+            input_files = st.session_state.get("uploaded_files") or [st.session_state.get("uploaded_file")]
+            input_name = input_files[0].name if input_files and input_files[0] else "annotated_video.mp4"
+            if st.download_button(
                 "⬇️ Download Annotated Video",
                 data=vid_bytes,
                 file_name="annotated_video.mp4",
                 mime="video/mp4",
                 use_container_width=True,
-            )
-        st.download_button(
+            ):
+                _save_to_run_folder(vid_bytes, input_name)
+        
+        video_csv_data = _build_video_csv(vr)
+        if st.download_button(
             "📄 Download Results CSV",
-            data=_build_video_csv(vr),
+            data=video_csv_data,
             file_name="video_inference_results.csv",
             mime="text/csv",
             use_container_width=True,
-        )
+        ):
+            input_files = st.session_state.get("uploaded_files") or [st.session_state.get("uploaded_file")]
+            input_name = input_files[0].name if input_files and input_files[0] else "video.mp4"
+            base_name = os.path.splitext(input_name)[0]
+            _save_to_run_folder(video_csv_data, f"{base_name}.csv")
         st.markdown("<br>", unsafe_allow_html=True)
         st.button("🔄 Start Over", key="btn_start_over", on_click=start_over, use_container_width=True)
         st.markdown("</div>", unsafe_allow_html=True)
@@ -371,28 +396,36 @@ def _render_image_results():
                         fn = r.get("_filename", "image.jpg")
                         if b is not None:
                             zf.writestr(f"annotated_{fn}", b)
-                st.download_button(
+                zip_data = zip_buf.getvalue()
+                if st.download_button(
                     label="⬇️ Download All Annotated Images (ZIP)",
-                    data=zip_buf.getvalue(),
+                    data=zip_data,
                     file_name="annotated_images.zip",
                     mime="application/zip",
                     use_container_width=True,
-                )
+                ):
+                    _save_to_run_folder(zip_data, "annotated_images.zip")
             else:
-                st.download_button(
+                if st.download_button(
                     label="⬇️ Download Annotated Image",
                     data=img_bytes,
                     file_name=f"annotated_{filename}",
                     mime="image/png",
                     use_container_width=True,
-                )
-        st.download_button(
+                ):
+                    _save_to_run_folder(img_bytes, filename)
+        
+        image_csv_data = _build_image_csv(results_list)
+        if st.download_button(
             "📄 Download Results CSV",
-            data=_build_image_csv(results_list),
+            data=image_csv_data,
             file_name="image_inference_results.csv",
             mime="text/csv",
             use_container_width=True,
-        )
+        ):
+            first_img_name = results_list[0].get("_filename", "image.png")
+            base_name = os.path.splitext(first_img_name)[0]
+            _save_to_run_folder(image_csv_data, f"{base_name}.csv")
         st.markdown("<br>", unsafe_allow_html=True)
         st.button("🔄 Start Over", key="btn_start_over", on_click=start_over, use_container_width=True)
         st.markdown("</div>", unsafe_allow_html=True)

@@ -180,6 +180,7 @@ flowchart TD
 
 On Windows the `py` launcher selects the version:
 ```bash
+# Start from here
 py -3.13 --version
 ```
 
@@ -223,7 +224,7 @@ pip install -r models/requirements.txt
 ---
 
 ## Run
-
+# once everything is installed directly start from here
 Activate the venv first if not already active:
 
 Windows:

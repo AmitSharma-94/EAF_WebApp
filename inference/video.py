@@ -46,7 +46,7 @@ def _process_frame_bgr(
 ):
     """Run YOLO + depth on one BGR frame. Returns (result_dict, annotated_bgr)."""
     H, W = image_bgr.shape[:2]
-    yolo_results = yolo(image_bgr, conf=yolo_conf, verbose=False)
+    yolo_results = yolo(image_bgr, conf=yolo_conf, verbose=False, device=device)
     hot_heel_box = get_centermost_hot_heel_coords(yolo_results[0], W)
     det_conf     = extract_detection_confidence(yolo_results[0], hot_heel_box)
 
