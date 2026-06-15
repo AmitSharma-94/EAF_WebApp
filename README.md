@@ -143,7 +143,7 @@ flowchart TD
         E --> F{Any hot-heel\nboxes found?}
         F -->|No| Z1([No detection — frame skipped])
         F -->|Yes| G[All candidate bounding boxes]
-        G --> H[Select centermost box\nargmin distance from box-centre\nto frame centre]
+        G --> H[Select centermost box\nhorizontal distance from box-centre\nto furnance top centre]
         H --> I[Bounding box coords\nx1 y1 x2 y2\nCentre pixel  cx  cy]
     end
 
