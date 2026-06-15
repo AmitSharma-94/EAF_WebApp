@@ -20,11 +20,25 @@ The app is structured as a three-step Streamlit workflow — upload, configure, 
 
 | Property | Detail |
 |---|---|
-| Architecture | YOLOv8 (Ultralytics) |
+| Architecture | YOLO26n — `yolo26n.yaml` (Ultralytics) |
 | Training | 100 epochs, fine-tuned on EAF hot-heel imagery |
 | Task | Object detection → bounding boxes around hot-heel regions |
 | Selection strategy | Among all detected boxes, the one whose centre is closest to the image centre is chosen (the hot heel is almost always the dominant central feature) |
 | Confidence | User-configurable threshold (default 50 %) |
+
+**Training results (100 epochs):**
+
+![YOLO26n training results](assets/yolo26n_training_results.png)
+
+**Model comparison on EAF hot-heel detection:**
+
+| Model | Precision | Recall | F1 | mAP@50 |
+|---|---|---|---|---|
+| RF-DETR | 72.4 % | 48.0 % | 57.7 % | 69.7 % |
+| YOLOv12n | 79.4 % | 74.3 % | 76.8 % | 74.6 % |
+| **YOLO26n (ours)** | **77.1 %** | **79.7 %** | **78.4 %** | **81.4 %** |
+
+![Model comparison chart](assets/model_comparison.png)
 
 ---
 
@@ -308,7 +322,7 @@ eaf_webapp/
 | Layer | Technology |
 |-------|-----------|
 | Frontend | Python / Streamlit |
-| Detection | Ultralytics YOLO (fine-tuned, 100 epochs) |
+| Detection | Ultralytics YOLO26n (fine-tuned, 100 epochs) |
 | Depth Estimation | Depth Anything V2, Depth Anything V3, ZoeDepth (all fine-tuned on EAF imagery) |
 | Vision | OpenCV, Pillow |
 | ML | PyTorch, Hugging Face Transformers |

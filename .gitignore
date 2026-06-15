@@ -11,3 +11,5 @@
 *.png*
 *.log*
 *training_log*
+!assets/
+!assets/*.png
